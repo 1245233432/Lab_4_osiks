@@ -1,159 +1,190 @@
-#include <iostream>
-#include <string>
-#include <windows.h>
-#include <vector>
+﻿#include <iostream>
 #include <fstream>
 #include <iomanip>
+#include <string>
+#include <cstdint>
+
+// Вывод MAC-адреса в формате XX:XX:XX:XX:XX:XX
+void print_mac(const unsigned char* mac) {
+    for (int i = 0; i < 6; i++) {
+        std::cout << std::hex << std::setw(2) << std::setfill('0')
+            << static_cast<unsigned int>(mac[i]);
+        if (i < 5) std::cout << ":";
+    }
+    std::cout << std::dec;
+}
+
+// Вывод IP-адреса в формате X.X.X.X
+void print_ip(const unsigned char* ip) {
+    for (int i = 0; i < 4; i++) {
+        std::cout << static_cast<unsigned int>(ip[i]);
+        if (i < 3) std::cout << ".";
+    }
+}
 
 void process_file(const std::string& filename) {
     std::ifstream file(filename, std::ios::binary);
     if (!file) {
-        std::cerr << "�� ������� ������� ����." << std::endl;
+        std::cerr << "Не удалось открыть файл: " << filename << std::endl;
         return;
     }
 
-    char header[14]; // �������� ��������� ������ ethernet
-    file.read(header, 14);
+    int count_total = 0;
+    int count_eth_ii = 0; // Ethernet_II
+    int count_ip = 0;
+    int count_arp = 0;
+    int count_rarp = 0;
+    int count_novell = 0; // Ethernet_802.3 (NetWare / Novell raw)
+    int count_802_2 = 0; // Ethernet_802.2 (обычный)
+    int count_snap = 0; // Ethernet_SNAP
 
-    int count_ipv4 = 0, count_arp = 0, count_eth_dix = 0, count_eth_snap = 0, count_novell_802_2 = 0, count_novell_802_3 = 0;
-    for (int i = 1; file && !file.eof(); i++, file.read(header, 14)) { // ���� �� ��� ������ �����
-        int size = 14;
+    unsigned char header[14];
+    int frame_num = 0;
 
-        std::cout << "����� #" << std::dec << i << std::endl;
+    while (file.read(reinterpret_cast<char*>(header), 14)) {
+        frame_num++;
+        count_total++;
 
-        std::cout << "  MAC-������: ";
-        for (int j = 0; j < 6; j++) {
-            std::cout << std::hex << std::setw(2) << std::setfill('0') << (0xFF & static_cast<unsigned int>(header[j]));
-            if (j != 5) std::cout << ":";
-        }
-        std::cout << " => ";
-        for (int j = 0; j < 6; j++) {
-            std::cout << std::hex << std::setw(2) << std::setfill('0') << (0xFF & static_cast<unsigned int>(header[6 + j]));
-            if (j != 5) std::cout << ":";
-        }
+        // MAC-адреса
+        const unsigned char* dst_mac = header;
+        const unsigned char* src_mac = header + 6;
+
+        // Поле типа/длины (байты 13 и 14, индексы 12 и 13)
+        uint16_t type_or_length = (static_cast<uint16_t>(header[12]) << 8) | static_cast<uint16_t>(header[13]);
+
+        std::cout << "Кадр " << frame_num << std::endl;
+        std::cout << "  MAC-адреса: получатель ";
+        print_mac(dst_mac);
+        std::cout << "; отправитель ";
+        print_mac(src_mac);
         std::cout << std::endl;
 
-        unsigned short type = ((0xFF & header[12]) << 8) | (0xFF & header[13]);
-        if (type > 0x05DC) {
-            if (type == 0x800) {
-                std::cout << "  ���: IPv4" << std::endl;
+        int frame_size = 14; // заголовок Ethernet без преамбулы и FCS
 
-                char ip_header[20];
-                file.read(ip_header, 20);
-                size += 20;
+        if (type_or_length > 0x05DC) {
+            // Кадр Ethernet_II
+            count_eth_ii++;
+            std::cout << "  Тип: Ethernet_II";
 
-                std::cout << "    IP-������: ";
-                for (int j = 0; j < 4; j++) {
-                    std::cout << std::dec << (0xFF & static_cast<unsigned int>(ip_header[12 + j]));
-                    if (j != 3) std::cout << ".";
+            if (type_or_length == 0x0800) {
+                // IPv4
+                count_ip++;
+                std::cout << " (IPv4)" << std::endl;
+
+                unsigned char ip_header[20];
+                if (!file.read(reinterpret_cast<char*>(ip_header), 20)) {
+                    std::cerr << "  Ошибка чтения IP-заголовка" << std::endl;
+                    break;
                 }
-                std::cout << " => ";
-                for (int j = 0; j < 4; j++) {
-                    std::cout << std::dec << (0xFF & static_cast<unsigned int>(ip_header[16 + j]));
-                    if (j != 3) std::cout << ".";
-                }
+                frame_size += 20;
+
+                // Основная информация IP-заголовка
+                uint8_t version = (ip_header[0] >> 4) & 0x0F;
+                uint8_t ihl = ip_header[0] & 0x0F; // в 32-битных словах
+                uint16_t total_length = (static_cast<uint16_t>(ip_header[2]) << 8) |
+                    static_cast<uint16_t>(ip_header[3]);
+                uint8_t protocol = ip_header[9];
+                const unsigned char* src_ip = ip_header + 12;
+                const unsigned char* dst_ip = ip_header + 16;
+
+                std::cout << "    Версия: " << static_cast<int>(version)
+                    << ", IHL: " << static_cast<int>(ihl)
+                    << ", Общая длина: " << total_length
+                    << ", Протокол: " << static_cast<int>(protocol) << std::endl;
+                std::cout << "    IP-адреса: отправитель ";
+                print_ip(src_ip);
+                std::cout << ", получатель ";
+                print_ip(dst_ip);
                 std::cout << std::endl;
 
-                unsigned short total_length = ((0xFF & ip_header[2]) << 8) | (0xFF & ip_header[3]);
-                file.seekg(total_length - 20, std::ios::cur);
-                size += total_length - 20;
-                count_ipv4++;
+                // Пропускаем остаток IP-дейтаграммы (total_length включает заголовок)
+                int remaining = total_length - 20;
+                if (remaining > 0) {
+                    file.seekg(remaining, std::ios::cur);
+                    frame_size += remaining;
+                }
             }
-            else if (type == 0x806) {
-                std::cout << "  ���: ARP" << std::endl;
-
-                file.seekg(28, std::ios::cur);
-                size += 28;
+            else if (type_or_length == 0x0806) {
+                // ARP
                 count_arp++;
+                std::cout << " (ARP)" << std::endl;
+                // ARP-пакет фиксированного размера 28 байт
+                file.seekg(28, std::ios::cur);
+                frame_size += 28;
+            }
+            else if (type_or_length == 0x8035) {
+                count_rarp++;
+                std::cout << " (RARP)" << std::endl;
+                // RARP-пакет тоже фиксированного размера 28 байт
+                file.seekg(28, std::ios::cur);
+                frame_size += 28;
             }
             else {
-                std::cout << "  ���: Ethernet DIX (Ethernet II)" << std::endl;
-                count_eth_dix++;
+                // Другой тип Ethernet_II из таблицы 4.1
+                std::cout << " (EtherType 0x" << std::hex << type_or_length << std::dec << ")" << std::endl;
+                // Размер данных неизвестен — останавливаем разбор
+                std::cerr << "  Неизвестный EtherType, дальнейший разбор невозможен" << std::endl;
+                break;
             }
         }
         else {
-            char dsap_ssap[2];
-            file.read(dsap_ssap, 2);
-            size += 2;
-
-            unsigned short next = ((0xFF & static_cast<unsigned int>(dsap_ssap[0])) << 8) |
-                (0xFF & static_cast<unsigned int>(dsap_ssap[1]));
-
-            if (next == 0xFFFF) {
-                std::cout << "  ���: Novell 802.3" << std::endl;
-                file.seekg(type - 2, std::ios::cur);
-                size += type - 2;
-                count_novell_802_3++;
+            // Поле содержит длину, а не тип, значит кадр 802.3-семейства
+            // Читаем первые два байта поля данных
+            unsigned char first_two[2];
+            if (!file.read(reinterpret_cast<char*>(first_two), 2)) {
+                std::cerr << "  Ошибка чтения данных кадра" << std::endl;
+                break;
             }
-            else if (dsap_ssap[0] == 0xAA && dsap_ssap[1] == 0xAA) {
-                std::cout << "  ���: Ethernet SNAP" << std::endl;
-                file.seekg(type - 2, std::ios::cur);
-                size += type - 2;
-                count_eth_snap++;
+            frame_size += 2;
+
+            if (first_two[0] == 0xFF && first_two[1] == 0xFF) {
+                // Ethernet_802.3 для NetWare 3.x
+                count_novell++;
+                std::cout << "  Тип: Ethernet_802.3 (Novell)" << std::endl;
+            }
+            else if (first_two[0] == 0xAA && first_two[1] == 0xAA) {
+                // Ethernet_SNAP
+                count_snap++;
+                std::cout << "  Тип: Ethernet_SNAP" << std::endl;
             }
             else {
-                std::cout << "  ���: Novell 802.2" << std::endl;
-                file.seekg(type - 2, std::ios::cur);
-                size += type - 2;
-                count_novell_802_2++;
+                // Обычный Ethernet_802.2
+                count_802_2++;
+                std::cout << "  Тип: Ethernet_802.2" << std::endl;
+            }
+
+            // Оставшаяся часть данных: length - 2 байта т.к уже прочитаны
+            int remaining = static_cast<int>(type_or_length) - 2;
+            if (remaining > 0) {
+                file.seekg(remaining, std::ios::cur);
+                frame_size += remaining;
             }
         }
 
-        std::cout << "  ������: " << std::dec << size << std::endl;
+        std::cout << "  Размер: " << frame_size << " байт" << std::endl;
+        std::cout << std::endl;
     }
 
-    std::cout << std::endl << "���������� ������: " << std::dec << count_ipv4 + count_arp + count_eth_dix + count_eth_snap + count_novell_802_2 + count_novell_802_3 << std::endl;
-    std::cout << "  IPv4: " << count_ipv4 << std::endl;
-    std::cout << "  ARP: " << count_arp << std::endl;
-    std::cout << "  Ethernet DIX (Ethernet II): " << count_eth_dix << std::endl;
-    std::cout << "  Ethernet SNAP: " << count_eth_snap << std::endl;
-    std::cout << "  Novell 802.2: " << count_novell_802_2 << std::endl;
-    std::cout << "  Novell 802.3: " << count_novell_802_3 << std::endl;
-
     file.close();
+
+    std::cout << "Файл " << filename << std::endl;
+    std::cout << "  Всего кадров: " << count_total << std::endl;
+    std::cout << "  Ethernet_II: " << count_eth_ii << "  , из них IP: " << count_ip << ", ARP: " << count_arp << ", RARP: " << count_rarp << std::endl;
+    std::cout << "  Ethernet_802.3 (Novell): " << count_novell << std::endl;
+    std::cout << "  Ethernet_802.2: " << count_802_2 << std::endl;
+    std::cout << "  Ethernet_SNAP: " << count_snap << std::endl;
 }
 
 int main() {
-    setlocale(LC_ALL, "rus");
-    SetConsoleCP(1251);
-    SetConsoleOutputCP(1251);
-    int choice;
-    bool running = true;
+    setlocale(LC_ALL, "ru");
+    std::string filename;
+    std::cout << "Имя файла: " << std::endl;
+    std::getline(std::cin, filename);
 
-    while (running) {
-        std::cout << std::endl;
-        std::cout << "1. ���� �������" << std::endl;
-        std::cout << "2. ���� ����� �����" << std::endl;
-        std::cout << "3. �����" << std::endl;
-        std::cout << std::endl;
-        std::cin >> choice;
-        std::cin.ignore(32767, '\n');
-
-        switch (choice) {
-        case 1: {
-            std::string filename1 = "ethers05.bin";
-            std::cout << std::endl;
-            std::cout << "��� �����: ethers05.bin" << std::endl;
-            process_file(filename1);
-            break;
-        }
-        case 2: {
-            std::string filename2;
-            std::cout << std::endl;
-            std::cout << "������� ��� .bin �����: " << std::endl;
-            std::getline(std::cin, filename2);
-            process_file(filename2);
-            break;
-        }
-        case 3: {
-            running = false;
-            break;
-        }
-        default: {
-            std::cout << "�������� ����, ���������� ��� ���." << std::endl;
-            break;
-        }
-        }
+    if (filename.empty()) {
+        return 1;
     }
+
+    process_file(filename);
     return 0;
 }
